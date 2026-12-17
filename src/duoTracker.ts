@@ -342,13 +342,14 @@ export class DuoPoseTracker {
           this.consecutiveErrors = 0;
 
           if (this.activeDelegate === 'GPU') {
-            if (inferMs > 48) {
+            if (inferMs > 140) {
               this.slowGpuFrames += 1;
-              if (this.slowGpuFrames >= 10) {
+              if (this.slowGpuFrames >= 25) {
+                this.slowGpuFrames = 0;
                 void this.ensureModelLoaded(true);
               }
             } else {
-              this.slowGpuFrames = Math.max(0, this.slowGpuFrames - 1);
+              this.slowGpuFrames = 0;
             }
           }
 
