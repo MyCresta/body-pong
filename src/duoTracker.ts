@@ -179,9 +179,9 @@ export class DuoPoseTracker {
           },
           runningMode: 'VIDEO',
           numPoses: 2, // Track two players side-by-side simultaneously!
-          minPoseDetectionConfidence: 0.35,
-          minPosePresenceConfidence: 0.35,
-          minTrackingConfidence: 0.35,
+          minPoseDetectionConfidence: 0.28,
+          minPosePresenceConfidence: 0.28,
+          minTrackingConfidence: 0.28,
         });
       };
 
@@ -488,10 +488,10 @@ export class DuoPoseTracker {
     const shoulderX = 1 - (ls.x + rs.x) * 0.5;
     const shWidth = Math.max(0.06, Math.hypot(ls.x - rs.x, ls.y - rs.y));
 
-    // Estimate waist Y reliably even when hips are off-camera (common on laptops!)
+    // Estimate waist & comfortable top-reach span (tuned for cameras mounted above a TV!)
     const hipsVisible = (lh.visibility ?? 0) > 0.35 && (rh.visibility ?? 0) > 0.35;
-    const waistY = hipsVisible ? (lh.y + rh.y) * 0.5 : shoulderY + shWidth * 1.45;
-    const topReachY = nose.y - shWidth * 0.85;
+    const waistY = hipsVisible ? (lh.y + rh.y) * 0.5 : shoulderY + shWidth * 1.15;
+    const topReachY = nose.y - shWidth * 0.45;
 
     // 1. Pick active hand for Hand Elevator mode (whichever hand is raised higher / more visible)
     const lwVis = lw.visibility ?? 0.8;
@@ -562,16 +562,16 @@ export class DuoPoseTracker {
     // Map each player's camera half cleanly across their court half (or full left half in 1P mode)
     let normCourtX: number;
     if (playerCount === 1) {
-      // Single player can stand centered in webcam [0.15..0.85] -> maps cleanly across Left court [0.05..0.46]!
-      const frac = clamp((shoulderX - 0.16) / 0.68, 0, 1);
+      // Single player can stand centered in webcam [0.20..0.80] -> maps cleanly across Left court [0.05..0.46]!
+      const frac = clamp((shoulderX - 0.20) / 0.60, 0, 1);
       normCourtX = 0.05 + frac * 0.41;
     } else if (p.id === 0) {
-      // P1 owns webcam Left half [0.06..0.48] -> Left court [0.05..0.46]
-      const frac = clamp((shoulderX - 0.06) / 0.42, 0, 1);
+      // P1 owns webcam Left half [0.12..0.46] -> Left court [0.05..0.46]
+      const frac = clamp((shoulderX - 0.12) / 0.34, 0, 1);
       normCourtX = 0.05 + frac * 0.41;
     } else {
-      // P2 owns webcam Right half [0.52..0.94] -> Right court [0.54..0.95]
-      const frac = clamp((shoulderX - 0.52) / 0.42, 0, 1);
+      // P2 owns webcam Right half [0.54..0.88] -> Right court [0.54..0.95]
+      const frac = clamp((shoulderX - 0.54) / 0.34, 0, 1);
       normCourtX = 0.54 + frac * 0.41;
     }
 
