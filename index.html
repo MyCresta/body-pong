@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BODY PONG! — 2-Player Webcam Arcade</title>
+  </head>
+  <body>
+    <div id="app">
+      <!-- Fullscreen 60fps Neon Arcade Arena -->
+      <canvas id="arena-canvas"></canvas>
+
+      <!-- Top HUD -->
+      <header class="hud-top">
+        <div class="hud-left">
+          <div class="brand-pill">
+            <span class="brand-icon">🏓</span>
+            <span class="brand-name">BODY PONG!</span>
+          </div>
+          <div class="score-board">
+            <div class="score-side p1">
+              <span class="score-label" id="hud-p1-label">P1 CYAN</span>
+              <span class="score-num" id="hud-p1-score">0</span>
+            </div>
+            <div class="score-mid">
+              <span class="rally-pill hidden" id="hud-rally">RALLY ×0</span>
+              <span class="goal-tag" id="hud-goal">FIRST TO 7</span>
+            </div>
+            <div class="score-side p2">
+              <span class="score-num" id="hud-p2-score">0</span>
+              <span class="score-label" id="hud-p2-label">P2 MAGENTA</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-controls">
+          <button id="btn-cam-toggle" class="btn primary">📷 Enable 2P Camera</button>
+          <button id="btn-recal" class="btn hidden" title="Recalibrate standing squat height">
+            📏 Recalibrate
+          </button>
+          <button id="btn-menu" class="btn hidden">⚙️ Modes</button>
+          <button id="btn-mute" class="btn icon" title="Toggle Sound">🔊</button>
+        </div>
+      </header>
+
+      <!-- Split-Zone 2-Player Webcam PiP -->
+      <aside class="pip-panel">
+        <div class="pip-header">
+          <span class="pip-dot" id="pip-dot"></span>
+          <span class="pip-title" id="pip-title">2P SPLIT CAMERA</span>
+          <span class="pip-badge" id="pip-badge">KEYBOARD</span>
+        </div>
+        <div class="pip-video-wrap">
+          <video id="webcam-video" autoplay playsinline muted></video>
+          <canvas id="pip-canvas" width="320" height="180"></canvas>
+          <div class="pip-placeholder" id="pip-placeholder">
+            <span>📷 Camera Off</span>
+            <small>P1: W/S/A/D • P2: Arrows</small>
+          </div>
+        </div>
+        <div class="pip-status" id="pip-status">
+          Enable webcam for 2P body tracking — or play with keyboard!
+        </div>
+      </aside>
+
+      <!-- Title / Mode Picker Overlay -->
+      <section class="overlay-card" id="title-overlay">
+        <div class="eyebrow">2-PLAYER SIDE-BY-SIDE WEBCAM ARCADE</div>
+        <h1>BODY PONG!</h1>
+        <p class="subtitle">
+          Zero-swap Left/Right zone tracking lets two players stand side-by-side in front of one webcam — or challenge the Neon AI Bot solo!
+        </p>
+
+        <div class="option-grid">
+          <div class="option-group">
+            <label>GAME MODE</label>
+            <div class="seg-row">
+              <button class="seg-btn active" data-mode="duel">
+                <strong>🏓 Classic Duel Pong</strong>
+                <span>Left vs Right neon paddles with spin</span>
+              </button>
+              <button class="seg-btn" data-mode="volley">
+                <strong>🏐 Smash Volley</strong>
+                <span>Side-by-side net court — step &amp; swat!</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="option-group" id="control-style-group">
+            <label>DUEL PADDLE CONTROL</label>
+            <div class="seg-row">
+              <button class="seg-btn active" data-control="hand">
+                <strong>✋ Hand Elevator</strong>
+                <span>Raise/lower a hand (fair for any height!)</span>
+              </button>
+              <button class="seg-btn" data-control="squat">
+                <strong>🦵 Squat &amp; Jump</strong>
+                <span>Full-body squat &amp; stretch madness</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="option-group">
+            <label>PLAYERS</label>
+            <div class="seg-row">
+              <button class="seg-btn active" data-players="2">
+                <strong>👥 2P Side-by-Side</strong>
+                <span>P1 Left Half • P2 Right Half</span>
+              </button>
+              <button class="seg-btn" data-players="1">
+                <strong>🤖 1P vs Neon Bot</strong>
+                <span>Solo practice against adaptive AI</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button id="btn-start-match" class="btn cta">⚡ START MATCH</button>
+        </div>
+
+        <div class="handsfree-hint" id="title-ready-hint">
+          🙌 Hands-Free: Enable camera &amp; raise hands overhead to start from across the room! (Or press Space)
+        </div>
+      </section>
+
+      <!-- Game Over Overlay -->
+      <section class="overlay-card hidden" id="gameover-overlay">
+        <div class="eyebrow" id="go-eyebrow">MATCH COMPLETE</div>
+        <h1 id="go-winner">PLAYER 1 WINS!</h1>
+        <div class="go-stats">
+          <div class="stat-box">
+            <span class="stat-val" id="go-score">7 - 4</span>
+            <span class="stat-lbl">FINAL SCORE</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-val" id="go-rally">×12</span>
+            <span class="stat-lbl">BEST RALLY</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-val" id="go-smashes">5</span>
+            <span class="stat-lbl">SMASHES</span>
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button id="btn-rematch" class="btn cta">🔁 REMATCH</button>
+          <button id="btn-back-modes" class="btn">⚙️ CHANGE MODE</button>
+        </div>
+
+        <div class="handsfree-hint">
+          🙌 Raise hands overhead for 1 second to start a rematch hands-free!
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
