@@ -10,6 +10,7 @@ import {
   type InputSource,
   type TrackedPlayer,
 } from './types';
+import { PlayerLock, validPose, visible } from './playerLock';
 
 const LM = {
   NOSE: 0,
@@ -39,13 +40,18 @@ export const PIP_SKELETON_INDICES = [
 
 const DROPOUT_GRACE_MS = 240;
 
-interface SquatBaseline {
+interface PaddleBaseline {
   shoulderY: number;
+  width: number;
   initialized: boolean;
 }
 
 export class DuoPoseTracker {
-  private landmarker: PoseLandmarker | null = null;
+  private models: PoseLandmarker[] = [];
+  private readonly crop = document.createElement('canvas').getContext('2d')!;
+  private readonly paddleTargets = [0.5, 0.5];
+  private readonly lastWristMs = [0, 0];
+  private readonly player = new PlayerLock();
   private videoEl: HTMLVideoElement | null = null;
   private stream: MediaStream | null = null;
   private initializing = false;
@@ -61,9 +67,9 @@ export class DuoPoseTracker {
   private source: InputSource = 'webcam';
   private duelControl: DuelControlStyle = 'hand';
 
-  private squatBaselines: [SquatBaseline, SquatBaseline] = [
-    { shoulderY: 0.44, initialized: false },
-    { shoulderY: 0.44, initialized: false },
+  private paddleBaselines: [PaddleBaseline, PaddleBaseline] = [
+    { shoulderY: 0.44, width: 0, initialized: false },
+    { shoulderY: 0.44, width: 0, initialized: false },
   ];
 
   // Keyboard fallback state
@@ -125,15 +131,13 @@ export class DuoPoseTracker {
   }
 
   public setDuelControl(style: DuelControlStyle): void {
+    if (style !== this.duelControl) this.recalibrateSquat();
     this.duelControl = style;
-    if (style === 'squat') {
-      this.recalibrateSquat();
-    }
   }
 
   public recalibrateSquat(): void {
-    this.squatBaselines[0].initialized = false;
-    this.squatBaselines[1].initialized = false;
+    this.paddleBaselines[0].initialized = false;
+    this.paddleBaselines[1].initialized = false;
   }
 
   public setSource(source: InputSource): void {
@@ -150,52 +154,55 @@ export class DuoPoseTracker {
     this.state.players[1].readyCharge = 0;
   }
 
-  public async ensureModelLoaded(forceCpu = false): Promise<void> {
-    if ((this.landmarker && !forceCpu) || this.initializing) return;
+  private async ensureModelLoaded(playerCount: 1 | 2, forceCpu = false): Promise<void> {
+    if ((this.models.length === playerCount && !forceCpu) || this.initializing) return;
     this.initializing = true;
     this.state.statusText = forceCpu
       ? 'Switching to fast WASM SIMD mode...'
       : 'Loading 2-Player Pose AI...';
 
     try {
-      if (this.landmarker) {
-        try {
-          this.landmarker.close();
-        } catch {
-          // ignore
-        }
-        this.landmarker = null;
-      }
-
       const base = import.meta.env.BASE_URL;
       const vision = await FilesetResolver.forVisionTasks(`${base}wasm`);
       const build = async (delegate: 'GPU' | 'CPU') => {
-        this.activeDelegate = delegate;
-        this.state.delegate = delegate;
-        return PoseLandmarker.createFromOptions(vision, {
+        const create = () => PoseLandmarker.createFromOptions(vision, {
           baseOptions: {
             modelAssetPath: `${base}models/pose_landmarker_lite.task`,
             delegate,
           },
           runningMode: 'VIDEO',
-          numPoses: 2, // Track two players side-by-side simultaneously!
-          minPoseDetectionConfidence: 0.28,
-          minPosePresenceConfidence: 0.28,
-          minTrackingConfidence: 0.28,
+          numPoses: playerCount === 1 ? 2 : 1,
+          minPoseDetectionConfidence: 0.32,
+          minPosePresenceConfidence: 0.45,
+          minTrackingConfidence: 0.45,
         });
+        const models = [await create()];
+        try {
+          if (playerCount === 2) models.push(await create());
+        } catch (error) {
+          models[0].close();
+          throw error;
+        }
+        this.activeDelegate = this.state.delegate = delegate;
+        return models;
       };
 
+      let next: PoseLandmarker[];
       const isFirefox = /firefox/i.test(navigator.userAgent);
       if (forceCpu || isFirefox) {
-        this.landmarker = await build('CPU');
+        next = await build('CPU');
       } else {
         try {
-          this.landmarker = await build('GPU');
+          next = await build('GPU');
         } catch {
-          this.landmarker = await build('CPU');
+          next = await build('CPU');
         }
       }
 
+      for (const model of this.models) model.close();
+      this.models = next;
+      this.player.reset();
+      this.recalibrateSquat();
       this.consecutiveErrors = 0;
       this.slowGpuFrames = 0;
       this.state.ready = true;
@@ -210,12 +217,12 @@ export class DuoPoseTracker {
     }
   }
 
-  public async startWebcam(videoEl: HTMLVideoElement): Promise<boolean> {
+  public async startWebcam(videoEl: HTMLVideoElement, playerCount: 1 | 2): Promise<boolean> {
     this.videoEl = videoEl;
     this.source = 'webcam';
     this.state.source = 'webcam';
     this.state.error = null;
-    this.state.statusText = 'Requesting 60fps webcam...';
+    this.state.statusText = 'Requesting webcam...';
 
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -226,7 +233,7 @@ export class DuoPoseTracker {
         video: {
           width: { ideal: 640 },
           height: { ideal: 360 },
-          frameRate: { ideal: 60 },
+          frameRate: { ideal: 30 },
           facingMode: 'user',
         },
         audio: false,
@@ -238,9 +245,14 @@ export class DuoPoseTracker {
       videoEl.muted = true;
       await videoEl.play();
 
+      // Keep the preview and normalized overlay in the same camera coordinates.
+      videoEl.parentElement!.style.aspectRatio = `${videoEl.videoWidth} / ${videoEl.videoHeight}`;
+
       this.startVideoFramePump(videoEl);
+      this.crop.canvas.width = Math.floor(videoEl.videoWidth / 2);
+      this.crop.canvas.height = videoEl.videoHeight;
+      await this.ensureModelLoaded(playerCount);
       this.state.cameraActive = true;
-      await this.ensureModelLoaded();
       this.recalibrateSquat();
       this.state.statusText =
         this.activeDelegate === 'CPU'
@@ -248,8 +260,8 @@ export class DuoPoseTracker {
           : '2P Camera Live! Stand on Left (P1) & Right (P2) halves!';
       return true;
     } catch (err) {
+      this.stopWebcam();
       const msg = err instanceof Error ? err.message : String(err);
-      this.state.cameraActive = false;
       this.state.error = msg;
       this.state.statusText = `Camera unavailable: ${msg}`;
       return false;
@@ -258,7 +270,10 @@ export class DuoPoseTracker {
 
   private startVideoFramePump(videoEl: HTMLVideoElement): void {
     this.stopVideoFramePump();
-    this.hasNewVideoFrame = true;
+    this.player.reset();
+    this.lastVideoTime = -1;
+    this.lastInferMs = 0;
+    this.hasNewVideoFrame = false;
     const vAny = videoEl as HTMLVideoElement & {
       requestVideoFrameCallback?: (cb: () => void) => number;
     };
@@ -312,10 +327,14 @@ export class DuoPoseTracker {
   }
 
   public update(dt: number, nowMs: number, playerCount: 1 | 2): DuoTrackerState {
-    // 1. Webcam 2-Person Pose Inference
+    if (this.state.cameraActive && this.models.length !== playerCount && !this.initializing) {
+      void this.ensureModelLoaded(playerCount).catch(() => this.stopWebcam());
+    }
+
+    // 1. Webcam pose inference
     if (
       this.source === 'webcam' &&
-      this.landmarker &&
+      this.models.length === playerCount &&
       this.videoEl &&
       this.state.cameraActive &&
       this.videoEl.readyState >= 2 &&
@@ -325,19 +344,21 @@ export class DuoPoseTracker {
       const vTime = this.videoEl.currentTime;
       const usesVfc = this.vfcHandle !== null;
       const shouldInfer = usesVfc
-        ? this.hasNewVideoFrame || nowMs - this.lastInferMs >= 45
-        : vTime !== this.lastVideoTime || nowMs - this.lastInferMs >= 33;
+        ? this.hasNewVideoFrame
+        : vTime !== this.lastVideoTime;
 
       if (shouldInfer) {
         this.hasNewVideoFrame = false;
         this.lastVideoTime = vTime;
+        // Filters and velocities run on camera time, independent of display refresh.
+        const frameDt = Math.min(0.15, (nowMs - this.lastInferMs) / 1000);
         this.lastInferMs = nowMs;
         const ts = Math.max(this.lastTs + 1, Math.floor(nowMs));
         this.lastTs = ts;
 
         try {
           const t0 = performance.now();
-          const res = this.landmarker.detectForVideo(this.videoEl, ts);
+          this.trackPlayers(this.videoEl, ts, frameDt, nowMs, playerCount);
           const inferMs = performance.now() - t0;
           this.consecutiveErrors = 0;
 
@@ -346,20 +367,17 @@ export class DuoPoseTracker {
               this.slowGpuFrames += 1;
               if (this.slowGpuFrames >= 25) {
                 this.slowGpuFrames = 0;
-                void this.ensureModelLoaded(true);
+                void this.ensureModelLoaded(playerCount, true).catch(() => this.stopWebcam());
               }
             } else {
               this.slowGpuFrames = 0;
             }
           }
-
-          const rawPoses = res.landmarks ?? [];
-          this.assignPosesSpatially(rawPoses, dt, nowMs, playerCount);
         } catch (err) {
           this.consecutiveErrors += 1;
           console.warn('DuoPoseTracker error:', err);
           if (this.consecutiveErrors >= 3 && this.activeDelegate === 'GPU') {
-            void this.ensureModelLoaded(true);
+            void this.ensureModelLoaded(playerCount, true).catch(() => this.stopWebcam());
           }
         }
       }
@@ -369,10 +387,11 @@ export class DuoPoseTracker {
     let liveCount = 0;
     for (let i = 0; i < 2; i++) {
       const p = this.state.players[i];
-      if (p.detected && nowMs - p.lastSeenMs > DROPOUT_GRACE_MS) {
+      if (p.detected && (i >= playerCount || nowMs - p.lastSeenMs > DROPOUT_GRACE_MS)) {
+        if (i >= playerCount) this.paddleBaselines[i].initialized = false;
         p.detected = false;
         p.handRaised = false;
-        p.paddleVy *= 0.5;
+        p.paddleVy = 0;
         p.volleyVx *= 0.5;
         p.volleyVy *= 0.5;
         p.skeleton = [];
@@ -380,7 +399,15 @@ export class DuoPoseTracker {
         p.hands[0].active = false;
         p.hands[1].active = false;
       }
-      if (p.detected) liveCount++;
+      if (p.detected) {
+        liveCount++;
+        // Move at display cadence between camera samples. Limit single-frame jumps.
+        const delta = this.paddleTargets[i] - p.paddleY;
+        const alpha = 1 - Math.exp(-(18 + Math.min(Math.abs(delta) * 90, 20)) * dt);
+        const step = clamp(delta * alpha, -dt * 3.8, dt * 3.8);
+        p.paddleY += step;
+        p.paddleVy = step / dt;
+      }
     }
     this.state.playersDetected = liveCount;
 
@@ -390,7 +417,7 @@ export class DuoPoseTracker {
     // 4. Update overhead ready-charge bars (1.0s hold to start/rematch hands-free)
     for (let i = 0; i < 2; i++) {
       const p = this.state.players[i];
-      if (p.detected && p.handRaised) {
+      if (p.detected && p.handRaised && nowMs - p.lastSeenMs < 100) {
         p.readyCharge = Math.min(1, p.readyCharge + dt * 1.15);
       } else {
         p.readyCharge = Math.max(0, p.readyCharge - dt * 1.8);
@@ -420,51 +447,24 @@ export class DuoPoseTracker {
     return this.state;
   }
 
-  /**
-   * Zero-Swap Spatial Partitioning:
-   * - In 2P mode: assign each detected pose by its mirrored torso X-center (< 0.5 => P1 Left, >= 0.5 => P2 Right).
-   *   If two poses accidentally land on the same half, sort left-to-right so P1 is always left and P2 always right.
-   * - In 1P vs Bot mode: always assign the strongest/closest pose to P1 (Left) regardless of where they stand!
-   */
-  private assignPosesSpatially(
-    poses: NormalizedLandmark[][],
-    dt: number,
-    nowMs: number,
-    playerCount: 1 | 2
-  ): void {
-    if (poses.length === 0) return;
-
-    const scored = poses
-      .map((lms) => {
-        const ls = lms[LM.LEFT_SHOULDER];
-        const rs = lms[LM.RIGHT_SHOULDER];
-        const nose = lms[LM.NOSE];
-        const mirroredX = 1 - (ls.x + rs.x) * 0.5;
-        const shWidth = Math.hypot(ls.x - rs.x, ls.y - rs.y);
-        const vis = ((ls.visibility ?? 0.8) + (rs.visibility ?? 0.8) + (nose.visibility ?? 0.8)) / 3;
-        return { lms, mirroredX, shWidth, vis };
-      })
-      .filter((p) => p.vis > 0.25 && Number.isFinite(p.mirroredX));
-
-    if (scored.length === 0) return;
-
-    if (playerCount === 1) {
-      // Pick the largest/closest person in frame for P1
-      scored.sort((a, b) => b.shWidth - a.shWidth);
-      this.updatePlayerFromPose(this.state.players[0], scored[0].lms, dt, nowMs, 1);
+  private trackPlayers(video: HTMLVideoElement, ts: number, dt: number, nowMs: number, count: 1 | 2): void {
+    if (count === 1) {
+      const poses = this.models[0].detectForVideo(video, ts).landmarks;
+      const pose = this.player.select(poses, nowMs);
+      if (pose) this.updatePlayerFromPose(this.state.players[0], pose, dt, nowMs, 1);
       return;
     }
 
-    // 2P Side-by-Side Spatial Locking!
-    if (scored.length === 1) {
-      const only = scored[0];
-      const slotIdx: 0 | 1 = only.mirroredX < 0.5 ? 0 : 1;
-      this.updatePlayerFromPose(this.state.players[slotIdx], only.lms, dt, nowMs, 2);
-    } else {
-      // 2 poses detected: sort by mirrored torso X so left person is ALWAYS P1 and right person ALWAYS P2!
-      scored.sort((a, b) => a.mirroredX - b.mirroredX);
-      this.updatePlayerFromPose(this.state.players[0], scored[0].lms, dt, nowMs, 2);
-      this.updatePlayerFromPose(this.state.players[1], scored[scored.length - 1].lms, dt, nowMs, 2);
+    // Each player gets a full detector input and independent tracking history.
+    // The preview is mirrored, so P1 comes from the right half of the source.
+    const { width, height } = this.crop.canvas;
+    for (const p of this.state.players) {
+      const half = 1 - p.id;
+      this.crop.drawImage(video, half * width, 0, width, height, 0, 0, width, height);
+      const [pose] = this.models[p.id].detectForVideo(this.crop.canvas, ts).landmarks;
+      if (!pose || !validPose(pose)) continue;
+      for (const point of pose) point.x = (half + point.x) / 2;
+      this.updatePlayerFromPose(p, pose, dt, nowMs, 2);
     }
   }
 
@@ -482,84 +482,53 @@ export class DuoPoseTracker {
     const rw = lms[LM.RIGHT_WRIST];
     const li = lms[LM.LEFT_INDEX];
     const ri = lms[LM.RIGHT_INDEX];
-    const lh = lms[LM.LEFT_HIP];
-    const rh = lms[LM.RIGHT_HIP];
 
     const shoulderY = (ls.y + rs.y) * 0.5;
     const shoulderX = 1 - (ls.x + rs.x) * 0.5;
-    const shWidth = Math.max(0.06, Math.hypot(ls.x - rs.x, ls.y - rs.y));
-
-    // Estimate waist & comfortable top-reach span (tuned for cameras mounted above a TV!)
-    const hipsVisible = (lh.visibility ?? 0) > 0.35 && (rh.visibility ?? 0) > 0.35;
-    const waistY = hipsVisible ? (lh.y + rh.y) * 0.5 : shoulderY + shWidth * 1.15;
-    const topReachY = nose.y - shWidth * 0.45;
+    // Express shoulder span in vertical camera units. Keep the range steady
+    // when the player twists, ducks, or the hips move out of frame.
+    const aspect = this.videoEl!.videoWidth / this.videoEl!.videoHeight;
+    const width = Math.hypot((ls.x - rs.x) * aspect, ls.y - rs.y);
+    const base = this.paddleBaselines[p.id];
+    if (!base.initialized || nowMs - p.lastSeenMs > 1200) {
+      base.shoulderY = shoulderY;
+      base.width = width;
+      base.initialized = true;
+    }
+    base.width += (width - base.width) * (1 - Math.exp(-1.5 * dt));
+    const shWidth = Math.max(0.08, base.width);
 
     // 1. Pick active hand for Hand Elevator mode (whichever hand is raised higher / more visible)
-    const lwVis = lw.visibility ?? 0.8;
-    const rwVis = rw.visibility ?? 0.8;
-    const lwTipY = (li.visibility ?? 0) > 0.25 ? lw.y * 0.45 + li.y * 0.55 : lw.y;
-    const lwTipX = 1 - ((li.visibility ?? 0) > 0.25 ? lw.x * 0.45 + li.x * 0.55 : lw.x);
-    const rwTipY = (ri.visibility ?? 0) > 0.25 ? rw.y * 0.45 + ri.y * 0.55 : rw.y;
-    const rwTipX = 1 - ((ri.visibility ?? 0) > 0.25 ? rw.x * 0.45 + ri.x * 0.55 : rw.x);
+    const lwVis = visible(lw);
+    const rwVis = visible(rw);
+    const lwTipY = visible(li) ? lw.y * 0.45 + li.y * 0.55 : lw.y;
+    const lwTipX = 1 - (visible(li) ? lw.x * 0.45 + li.x * 0.55 : lw.x);
+    const rwTipY = visible(ri) ? rw.y * 0.45 + ri.y * 0.55 : rw.y;
+    const rwTipX = 1 - (visible(ri) ? rw.x * 0.45 + ri.x * 0.55 : rw.x);
 
-    let chosenHandY = shoulderY;
-    let chosenHandTip: { x: number; y: number } | null = null;
-    if (lwVis > 0.25 && rwVis > 0.25) {
-      // Pick whichever hand is higher up (smaller Y) so player naturally lifts either hand!
-      if (lwTipY <= rwTipY) {
-        chosenHandY = lwTipY;
-        chosenHandTip = { x: lwTipX, y: lwTipY };
-      } else {
-        chosenHandY = rwTipY;
-        chosenHandTip = { x: rwTipX, y: rwTipY };
-      }
-    } else if (lwVis > 0.25) {
-      chosenHandY = lwTipY;
-      chosenHandTip = { x: lwTipX, y: lwTipY };
-    } else if (rwVis > 0.25) {
-      chosenHandY = rwTipY;
-      chosenHandTip = { x: rwTipX, y: rwTipY };
-    }
-
-    // 2. Compute target Paddle Y for Classic Duel Pong
-    let targetPaddleY = p.paddleY;
+    // Drive the paddle with the wrist. Finger visibility can change rapidly
+    // mid-swing and must not move the paddle by a whole hand length.
+    const useLeft = lwVis && (!rwVis || lw.y < rw.y);
+    const wrist = useLeft ? lw : rw;
+    let chosenHandTip = visible(wrist) ? { x: 1 - wrist.x, y: wrist.y } : null;
     if (this.duelControl === 'hand') {
-      // Body-relative vertical range: works fairly for tall & short players side-by-side!
-      const span = Math.max(0.18, waistY - topReachY);
-      const norm = (chosenHandY - topReachY) / span;
-      targetPaddleY = clamp(norm, 0.06, 0.94);
-    } else {
-      // Squat & Jump mode: track vertical torso movement around standing baseline
-      const base = this.squatBaselines[p.id];
-      if (!base.initialized) {
-        base.shoulderY = shoulderY;
-        base.initialized = true;
-      } else {
-        // Very slow drift compensation only when standing calmly near baseline
-        const delta = shoulderY - base.shoulderY;
-        if (Math.abs(delta) < shWidth * 0.14) {
-          base.shoulderY += delta * Math.min(0.02, dt * 0.35);
-        }
+      // If the high wrist briefly disappears, don't snap to the resting hand.
+      const lostHighHand = p.activeHandTip && wrist.y - p.activeHandTip.y > shWidth * 0.65 &&
+        (!lwVis || !rwVis) && nowMs - this.lastWristMs[p.id] < 130;
+      if (chosenHandTip && !lostHighHand) {
+        this.lastWristMs[p.id] = nowMs;
+        const height = (wrist.y - shoulderY) / shWidth;
+        this.paddleTargets[p.id] = clamp(0.5 + height / 2.2, 0.06, 0.94);
+      } else if (lostHighHand) {
+        chosenHandTip = p.activeHandTip;
       }
-      const travel = Math.max(0.085, shWidth * 0.72);
-      const offset = (shoulderY - base.shoulderY) / travel; // negative = jump/stretch, positive = squat
-      targetPaddleY = clamp(0.5 + offset * 0.46, 0.06, 0.94);
+    } else {
+      const travel = Math.max(0.07, shWidth * 0.48);
+      const offset = (shoulderY - base.shoulderY) / travel;
+      this.paddleTargets[p.id] = clamp(0.5 + offset * 0.46, 0.06, 0.94);
     }
 
-    const prevPaddleY = p.paddleY;
-    const rawDelta = Math.abs(targetPaddleY - prevPaddleY);
-    // Adaptive One-Euro-style filter: smooth when holding steady, ultra-snappy on fast flicks!
-    const alphaY =
-      !p.detected
-        ? 1
-        : rawDelta > 0.06
-          ? 0.78
-          : 1 - Math.exp(-(14 + rawDelta * 140) * Math.max(dt, 0.008));
-
-    p.paddleY = prevPaddleY + (targetPaddleY - prevPaddleY) * alphaY;
-    p.paddleVy = (p.paddleY - prevPaddleY) / Math.max(dt, 0.008);
-
-    // 3. Compute Smash Volley court position (body bumper + dual hand swatters!)
+    // 2. Compute Smash Volley court position (body bumper + dual hand swatters!)
     // Map each player's camera half cleanly across their court half (or full left half in 1P mode)
     let normCourtX: number;
     if (playerCount === 1) {
@@ -577,19 +546,19 @@ export class DuoPoseTracker {
     }
 
     // Vertical court body height (jump/duck moves your neon avatar up and down in Smash Volley!)
-    const normCourtY = clamp(0.5 + (nose.y - 0.36) * 0.82, 0.34, 0.86);
+    const normCourtY = visible(nose) ? clamp(0.5 + (nose.y - 0.36) * 0.82, 0.34, 0.86) : p.volleyY;
 
     const prevVx = p.volleyX;
     const prevVy = p.volleyY;
     const alphaV = !p.detected ? 1 : 1 - Math.exp(-20 * Math.max(dt, 0.008));
     p.volleyX = prevVx + (normCourtX - prevVx) * alphaV;
     p.volleyY = prevVy + (normCourtY - prevVy) * alphaV;
-    p.volleyVx = (p.volleyX - prevVx) / Math.max(dt, 0.008);
-    p.volleyVy = (p.volleyY - prevVy) / Math.max(dt, 0.008);
+    p.volleyVx = p.detected ? (p.volleyX - prevVx) / Math.max(dt, 0.008) : 0;
+    p.volleyVy = p.detected ? (p.volleyY - prevVy) / Math.max(dt, 0.008) : 0;
 
     // Update hand swatters in Smash Volley coordinates (anchored relative to player court bumper!)
-    const updateSwatter = (slot: HandSwatter, wx: number, wy: number, vis: number) => {
-      if (vis < 0.25) {
+    const updateSwatter = (slot: HandSwatter, wx: number, wy: number, vis: boolean) => {
+      if (!vis || !visible(nose)) {
         slot.active = false;
         return;
       }
@@ -604,20 +573,20 @@ export class DuoPoseTracker {
       const oy = slot.y;
       slot.x = ox + (tx - ox) * a;
       slot.y = oy + (ty - oy) * a;
-      slot.vx = (slot.x - ox) / Math.max(dt, 0.008);
-      slot.vy = (slot.y - oy) / Math.max(dt, 0.008);
+      slot.vx = slot.active ? (slot.x - ox) / Math.max(dt, 0.008) : 0;
+      slot.vy = slot.active ? (slot.y - oy) / Math.max(dt, 0.008) : 0;
       slot.active = true;
     };
 
     updateSwatter(p.hands[0], lwTipX, lwTipY, lwVis);
     updateSwatter(p.hands[1], rwTipX, rwTipY, rwVis);
 
-    // 4. Overhead Hand-Raise detection for hands-free start / rematch
+    // 3. Overhead Hand-Raise detection for hands-free start / rematch
     const raiseThresh = nose.y - shWidth * 0.22;
     p.handRaised =
-      (lwVis > 0.28 && lwTipY < raiseThresh) || (rwVis > 0.28 && rwTipY < raiseThresh);
+      visible(nose) && ((lwVis && lwTipY < raiseThresh) || (rwVis && rwTipY < raiseThresh));
 
-    // 5. Save mirrored skeleton & active tip for PiP preview
+    // 4. Save mirrored skeleton & active tip for PiP preview
     p.skeleton = PIP_SKELETON_INDICES.map((idx) => ({
       x: 1 - lms[idx].x,
       y: lms[idx].y,

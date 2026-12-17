@@ -171,7 +171,7 @@ class BodyPongApp {
 
     this.btnCamToggle.disabled = true;
     this.btnCamToggle.textContent = 'Loading 2P AI...';
-    const ok = await this.tracker.startWebcam(this.videoEl);
+    const ok = await this.tracker.startWebcam(this.videoEl, this.selectedPlayers);
     this.btnCamToggle.disabled = false;
 
     if (ok) {
