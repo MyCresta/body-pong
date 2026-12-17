@@ -106,9 +106,12 @@ export class PongArena {
   }
 
   private resize(): void {
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
-    this.width = window.innerWidth;
-    this.height = window.innerHeight;
+    this.width = Math.max(1, window.innerWidth);
+    this.height = Math.max(1, window.innerHeight);
+    const rawDpr = Math.min(2, window.devicePixelRatio || 1);
+    const maxPixels = 1920 * 1080;
+    const pixels = this.width * this.height * rawDpr * rawDpr;
+    this.dpr = pixels <= maxPixels ? rawDpr : Math.max(0.5, rawDpr * Math.sqrt(maxPixels / pixels));
     this.canvas.width = Math.floor(this.width * this.dpr);
     this.canvas.height = Math.floor(this.height * this.dpr);
   }
