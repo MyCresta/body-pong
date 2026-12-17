@@ -59,6 +59,7 @@ class BodyPongApp {
   private selectedMode: GameMode = 'duel';
   private selectedControl: DuelControlStyle = 'hand';
   private selectedPlayers: PlayerCount = 2;
+  private handsFreeCooldown = 0;
 
   private lastFrameMs = performance.now();
 
@@ -220,6 +221,7 @@ class BodyPongApp {
     this.goRally.textContent = `×${summary.bestRally}`;
     this.goSmashes.textContent = String(summary.smashes);
     this.gameoverOverlay.classList.remove('hidden');
+    this.handsFreeCooldown = 1.5;
     this.tracker.resetReadyCharges();
   }
 
@@ -331,8 +333,9 @@ class BodyPongApp {
 
       const tState = this.tracker.update(dt, nowMs, this.selectedPlayers);
 
-      // Hands-free overhead raise-hand Start / Rematch!
-      if (this.phase !== 'playing' && tState.cameraActive) {
+      // Hands-free overhead raise-hand Start / Rematch (with 1.5s grace after Game Over!)
+      this.handsFreeCooldown = Math.max(0, this.handsFreeCooldown - dt);
+      if (this.phase !== 'playing' && tState.cameraActive && this.handsFreeCooldown <= 0) {
         const p1 = tState.players[0];
         const p2 = tState.players[1];
         const triggerReady =

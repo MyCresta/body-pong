@@ -463,3 +463,35 @@ body,
     grid-template-columns: 1fr;
   }
 }
+
+.options-drawer {
+  margin-bottom: 10px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.55);
+  overflow: hidden;
+  text-align: left;
+}
+
+.options-summary {
+  padding: 8px 12px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+  text-align: center;
+}
+
+.options-summary::-webkit-details-marker {
+  display: none;
+}
+
+.options-drawer[open] .options-summary {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--p1);
+}
+
+.options-body {
+  padding: 10px;
+}

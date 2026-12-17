@@ -68,16 +68,15 @@
         <div class="eyebrow">2-PLAYER SIDE-BY-SIDE WEBCAM ARCADE</div>
         <h1>BODY PONG!</h1>
         <p class="subtitle">
-          Zero-swap Left/Right zone tracking lets two players stand side-by-side in front of one webcam — or challenge the Neon AI Bot solo!
+          Stand side-by-side in front of one camera — or challenge the Neon AI Bot solo!
         </p>
 
         <div class="option-grid">
           <div class="option-group">
-            <label>GAME MODE</label>
             <div class="seg-row">
               <button class="seg-btn active" data-mode="duel">
                 <strong>🏓 Classic Duel Pong</strong>
-                <span>Left vs Right neon paddles with spin</span>
+                <span>Raise/lower a hand to slide paddles</span>
               </button>
               <button class="seg-btn" data-mode="volley">
                 <strong>🏐 Smash Volley</strong>
@@ -86,8 +85,27 @@
             </div>
           </div>
 
-          <div class="option-group" id="control-style-group">
-            <label>DUEL PADDLE CONTROL</label>
+          <div class="option-group">
+            <div class="seg-row">
+              <button class="seg-btn active" data-players="2">
+                <strong>👥 2P Side-by-Side</strong>
+                <span>P1 Left • P2 Right</span>
+              </button>
+              <button class="seg-btn" data-players="1">
+                <strong>🤖 1P vs Neon Bot</strong>
+                <span>Solo practice</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button id="btn-start-match" class="btn cta">⚡ START MATCH</button>
+        </div>
+
+        <details class="options-drawer" id="control-style-group">
+          <summary class="options-summary">⚙️ Control Style (Hand Elevator vs Squat &amp; Jump)</summary>
+          <div class="options-body">
             <div class="seg-row">
               <button class="seg-btn active" data-control="hand">
                 <strong>✋ Hand Elevator</strong>
@@ -99,25 +117,7 @@
               </button>
             </div>
           </div>
-
-          <div class="option-group">
-            <label>PLAYERS</label>
-            <div class="seg-row">
-              <button class="seg-btn active" data-players="2">
-                <strong>👥 2P Side-by-Side</strong>
-                <span>P1 Left Half • P2 Right Half</span>
-              </button>
-              <button class="seg-btn" data-players="1">
-                <strong>🤖 1P vs Neon Bot</strong>
-                <span>Solo practice against adaptive AI</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="action-row">
-          <button id="btn-start-match" class="btn cta">⚡ START MATCH</button>
-        </div>
+        </details>
 
         <div class="handsfree-hint" id="title-ready-hint">
           🙌 Hands-Free: Enable camera &amp; raise hands overhead to start from across the room! (Or press Space)
